@@ -9,7 +9,7 @@
         <a href="/dashboard">Dashboard</a>
         <a href="/downloads">Downloads</a>
         <a href="/settings">Settings</a>
-        <a href="/logout">Logout</a>
+        <form method="POST" action="/logout"><button type="submit">Logout</button></form>
     </nav>
 </header>
 
@@ -32,16 +32,4 @@
     </form>
 </div>
 
-<div class="card">
-    <h2>Display Settings</h2>
-    <form method="POST" action="/settings">
-        {% for (key, value) in toggles %}
-        <div class="toggle-row">
-            <label for="show_{{ key }}">{{ key }}</label>
-            <input type="checkbox" id="show_{{ key }}" name="show_{{ key }}" {% if value %}checked{% endif %}>
-        </div>
-        {% endfor %}
-        <button type="submit">Save Settings</button>
-    </form>
-</div>
 {% endblock %}

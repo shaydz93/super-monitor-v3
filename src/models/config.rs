@@ -1,25 +1,13 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AppConfig {
     pub monitoring: MonitoringConfig,
     pub security: SecurityConfig,
     pub display: DisplayConfig,
     pub alerts: AlertConfig,
     pub logging: LoggingConfig,
-}
-
-impl Default for AppConfig {
-    fn default() -> Self {
-        Self {
-            monitoring: MonitoringConfig::default(),
-            security: SecurityConfig::default(),
-            display: DisplayConfig::default(),
-            alerts: AlertConfig::default(),
-            logging: LoggingConfig::default(),
-        }
-    }
 }
 
 impl AppConfig {
@@ -30,13 +18,13 @@ impl AppConfig {
                 return Some(config);
             }
         }
-        
+
         if let Ok(content) = std::fs::read_to_string("config.json") {
             if let Ok(config) = serde_json::from_str(&content) {
                 return Some(config);
             }
         }
-        
+
         None
     }
 }
@@ -55,17 +43,13 @@ impl Default for MonitoringConfig {
             window_size: 60,
             update_interval: 5,
             anomaly_threshold: 3.0,
-            monitored_hosts: vec![
-                "8.8.8.8".to_string(),
-                "1.1.1.1".to_string(),
-            ],
+            monitored_hosts: Vec::new(),
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecurityConfig {
-    pub password_hash: String,
     pub session_timeout: u64,
     pub max_login_attempts: u32,
 }
@@ -73,8 +57,6 @@ pub struct SecurityConfig {
 impl Default for SecurityConfig {
     fn default() -> Self {
         Self {
-            // Default hash for "admin" - should be changed in production
-            password_hash: "$2b$12$kLxCe90oN9uXVqPkbSCoKuP.9z0gWgtjsGzPHVRE9e5V3xCiBJ4x2".to_string(),
             session_timeout: 3600,
             max_login_attempts: 5,
         }
@@ -97,7 +79,7 @@ impl Default for DisplayConfig {
         visibility.insert("ping".to_string(), true);
         visibility.insert("net".to_string(), true);
         visibility.insert("fail".to_string(), true);
-        
+
         Self {
             stat_visibility: visibility,
             refresh_rate: 5,

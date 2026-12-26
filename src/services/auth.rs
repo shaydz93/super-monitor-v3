@@ -1,152 +1,187 @@
-use crate::models::auth::{LoginRequest, LoginResponse, PasswordChangeRequest, User};
-use anyhow::{anyhow, Result};
+use crate::models::{
+    auth::{LoginRequest, PasswordChangeRequest},
+    config::SecurityConfig,
+};
+use anyhow::{anyhow, ensure, Result};
 use argon2::{
-    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
 };
-use chrono::{Duration, Utc};
-use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::Arc;
-use tokio::sync::RwLock;
-
-const JWT_SECRET: &[u8] = b"shaydz-secret-key-change-in-production";
-const SESSION_DURATION_HOURS: i64 = 1;
-
-#[derive(Debug, Serialize, Deserialize)]
-struct Claims {
-    sub: String,
-    exp: usize,
-    iat: usize,
+use rand::rngs::OsRng;
+use std::{
+    collections::HashMap,
+    fs,
+    io::Write,
+    time::{Duration, Instant},
+};
+use tokio::sync::Mutex;
+use uuid::Uuid;
+const HASH_PATH: &str = "data/admin.phc";
+const MAX_SESSIONS: usize = 16;
+struct State {
+    hash: String,
+    sessions: HashMap<String, Instant>,
+    attempts: u32,
+    window: Instant,
 }
-
 pub struct AuthService {
-    users: Arc<RwLock<HashMap<String, User>>>,
-    sessions: Arc<RwLock<HashMap<String, String>>>, // token -> username
+    state: Mutex<State>,
+    attempts_limit: u32,
+    pub lifetime: Duration,
 }
-
-impl AuthService {
-    pub fn new() -> Self {
-        let mut users = HashMap::new();
-        
-        // Create default admin user
-        let default_user = User {
-            username: "admin".to_string(),
-            password_hash: "$argon2i$v=19$m=4096,t=3,p=1$SHhhZFpNdWx0aU1vbml0b3I$V2VsY29tZVRvU2hheWRa".to_string(),
-            created_at: Utc::now(),
-            last_login: None,
-        };
-        users.insert("admin".to_string(), default_user);
-        
-        Self {
-            users: Arc::new(RwLock::new(users)),
-            sessions: Arc::new(RwLock::new(HashMap::new())),
-        }
-    }
-    
-    pub async fn login(&self, req: LoginRequest) -> Result<LoginResponse> {
-        // Validate input length
-        if req.username.len() > 64 || req.password.len() > 128 {
-            return Ok(LoginResponse {
-                success: false,
-                message: "Invalid credentials".to_string(),
-                token: None,
-            });
-        }
-        
-        let users = self.users.read().await;
-        
-        if let Some(user) = users.get(&req.username) {
-            // Verify password
-            let argon2 = Argon2::default();
-            if let Ok(parsed_hash) = PasswordHash::new(&user.password_hash) {
-                if argon2.verify_password(req.password.as_bytes(), &parsed_hash).is_ok() {
-                    // Generate JWT token
-                    let now = Utc::now();
-                    let exp = now + Duration::hours(SESSION_DURATION_HOURS);
-                    
-                    let claims = Claims {
-                        sub: req.username.clone(),
-                        exp: exp.timestamp() as usize,
-                        iat: now.timestamp() as usize,
-                    };
-                    
-                    let token = encode(&Header::default(), &claims, &EncodingKey::from_secret(JWT_SECRET))?;
-                    
-                    // Store session
-                    drop(users);
-                    let mut sessions = self.sessions.write().await;
-                    sessions.insert(token.clone(), req.username.clone());
-                    
-                    return Ok(LoginResponse {
-                        success: true,
-                        message: "Login successful".to_string(),
-                        token: Some(token),
-                    });
-                }
-            }
-        }
-        
-        Ok(LoginResponse {
-            success: false,
-            message: "Invalid credentials".to_string(),
-            token: None,
+pub(crate) fn hash_password(password: &str) -> Result<String> {
+    ensure!(
+        (12..=128).contains(&password.len()) && password.trim().len() >= 12,
+        "Use 12-128 password bytes"
+    );
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|hash| hash.to_string())
+        .map_err(|_| anyhow!("Password hashing failed"))
+}
+fn verify(hash: &str, password: &str) -> bool {
+    password.len() <= 128
+        && PasswordHash::new(hash).is_ok_and(|phc| {
+            Argon2::default()
+                .verify_password(password.as_bytes(), &phc)
+                .is_ok()
         })
+}
+fn store(hash: &str, initial: bool) -> Result<()> {
+    let tmp = format!("data/{}.tmp", Uuid::new_v4());
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    
-    pub async fn verify_token(&self, token: &str) -> Result<String> {
-        let validation = Validation::default();
-        let token_data = decode::<Claims>(token, &DecodingKey::from_secret(JWT_SECRET), &validation)?;
-        
-        // Check if session exists
-        let sessions = self.sessions.read().await;
-        if sessions.get(token).is_some() {
-            Ok(token_data.claims.sub)
+    let mut file = options.open(&tmp)?;
+    let result = (|| -> Result<()> {
+        file.write_all(hash.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        if initial {
+            fs::hard_link(&tmp, HASH_PATH)?;
         } else {
-            Err(anyhow!("Session not found"))
+            fs::rename(&tmp, HASH_PATH)?;
+        }
+        Ok(())
+    })();
+    if initial || result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+impl AuthService {
+    pub fn initialize(config: &SecurityConfig) -> Result<Self> {
+        fs::create_dir_all("data")?;
+        let hash = match fs::read_to_string(HASH_PATH) {
+            Ok(hash) => {
+                ensure!(
+                    hash.starts_with("$argon2id$") && PasswordHash::new(&hash).is_ok(),
+                    "Invalid admin hash"
+                );
+                hash
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let password = rpassword::prompt_password("New admin password (12-128 bytes): ")?;
+                ensure!(
+                    password == rpassword::prompt_password("Confirm password: ")?,
+                    "Passwords differ"
+                );
+                let hash = hash_password(&password)?;
+                store(&hash, true)?;
+                hash
+            }
+            Err(e) => return Err(e.into()),
+        };
+        Ok(Self::new(hash, config))
+    }
+    pub(crate) fn new(hash: String, config: &SecurityConfig) -> Self {
+        Self {
+            state: Mutex::new(State {
+                hash,
+                sessions: HashMap::new(),
+                attempts: 0,
+                window: Instant::now(),
+            }),
+            attempts_limit: config.max_login_attempts.clamp(1, 10),
+            lifetime: Duration::from_secs(config.session_timeout.clamp(1, 3600)),
         }
     }
-    
-    pub async fn logout(&self, token: &str) -> Result<()> {
-        let mut sessions = self.sessions.write().await;
-        sessions.remove(token);
+    pub async fn login(&self, req: LoginRequest) -> Result<String> {
+        let mut state = self.state.lock().await;
+        if state.window.elapsed() >= Duration::from_secs(60) {
+            state.window = Instant::now();
+            state.attempts = 0;
+        }
+        ensure!(state.attempts < self.attempts_limit, "Rate limited");
+        state.attempts += 1;
+        let hash = state.hash.clone();
+        ensure!(req.username == "admin", "Invalid login");
+        let valid = tokio::task::spawn_blocking(move || verify(&hash, &req.password)).await?;
+        ensure!(valid, "Invalid login");
+        state.sessions.retain(|_, expiry| *expiry > Instant::now());
+        ensure!(state.sessions.len() < MAX_SESSIONS, "Session limit");
+        let token = Uuid::new_v4().to_string();
+        state
+            .sessions
+            .insert(token.clone(), Instant::now() + self.lifetime);
+        Ok(token)
+    }
+    pub async fn verify_token(&self, token: &str) -> bool {
+        let mut state = self.state.lock().await;
+        state.sessions.retain(|_, expiry| *expiry > Instant::now());
+        state.sessions.contains_key(token)
+    }
+    pub async fn logout(&self, token: &str) {
+        self.state.lock().await.sessions.remove(token);
+    }
+    pub async fn change_password(&self, token: &str, req: PasswordChangeRequest) -> Result<()> {
+        let mut state = self.state.lock().await;
+        ensure!(
+            state
+                .sessions
+                .get(token)
+                .is_some_and(|t| *t > Instant::now()),
+            "Expired session"
+        );
+        ensure!(req.new_password == req.confirm_password, "Passwords differ");
+        let old = state.hash.clone();
+        let hash = tokio::task::spawn_blocking(move || {
+            ensure!(verify(&old, &req.current_password), "Invalid login");
+            hash_password(&req.new_password)
+        })
+        .await??;
+        store(&hash, false)?;
+        state.hash = hash;
+        state.sessions.clear();
         Ok(())
     }
-    
-    pub async fn change_password(&self, username: &str, req: PasswordChangeRequest) -> Result<()> {
-        // Validate input
-        if req.current_password.len() > 128 || req.new_password.len() > 128 {
-            return Err(anyhow!("Password too long"));
-        }
-        
-        if req.new_password.len() < 1 {
-            return Err(anyhow!("New password cannot be empty"));
-        }
-        
-        if req.new_password != req.confirm_password {
-            return Err(anyhow!("Passwords do not match"));
-        }
-        
-        let mut users = self.users.write().await;
-        
-        if let Some(user) = users.get_mut(username) {
-            // Verify current password
-            let argon2 = Argon2::default();
-            if let Ok(parsed_hash) = PasswordHash::new(&user.password_hash) {
-                if argon2.verify_password(req.current_password.as_bytes(), &parsed_hash).is_ok() {
-                    // Hash new password
-                    let salt = SaltString::generate(&mut OsRng);
-                    let new_hash = argon2.hash_password(req.new_password.as_bytes(), &salt)
-                        .map_err(|e| anyhow!("Password hashing failed: {:?}", e))?;
-                    
-                    user.password_hash = new_hash.to_string();
-                    return Ok(());
-                }
-            }
-            return Err(anyhow!("Current password incorrect"));
-        }
-        
-        Err(anyhow!("User not found"))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn logout_revokes_and_login_is_bounded() {
+        let password = Uuid::new_v4().to_string();
+        let auth = AuthService::new(
+            hash_password(&password).unwrap(),
+            &SecurityConfig {
+                max_login_attempts: 1,
+                ..Default::default()
+            },
+        );
+        let request = || LoginRequest {
+            username: "admin".into(),
+            password: password.clone(),
+        };
+        let token = auth.login(request()).await.unwrap();
+        assert!(auth.verify_token(&token).await);
+        auth.logout(&token).await;
+        assert!(!auth.verify_token(&token).await);
+        assert!(auth.login(request()).await.is_err());
     }
 }
