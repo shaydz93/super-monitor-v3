@@ -9,7 +9,7 @@
         <a href="/dashboard">Dashboard</a>
         <a href="/downloads">Downloads</a>
         <a href="/settings">Settings</a>
-        <a href="/logout">Logout</a>
+        <form method="POST" action="/logout"><button type="submit">Logout</button></form>
     </nav>
 </header>
 
@@ -24,7 +24,7 @@
 </div>
 {% else %}
 <div class="alert alert-success">
-    <strong>✅ {{ anomalies[0] }}</strong>
+    {% for message in anomalies %}<strong>{{ message }}</strong>{% endfor %}
 </div>
 {% endif %}
 
@@ -39,85 +39,5 @@
     </div>
 </div>
 
-<div class="card">
-    <h2>Metrics History</h2>
-    <canvas id="metricsChart" height="100"></canvas>
-</div>
-{% endblock %}
-
-{% block extra_js %}
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-<script>
-    const graphData = {{ graphs|safe }};
-    
-    const ctx = document.getElementById('metricsChart').getContext('2d');
-    new Chart(ctx, {
-        type: 'line',
-        data: {
-            labels: Array.from({length: graphData.cpu.length}, (_, i) => i),
-            datasets: [
-                {
-                    label: 'CPU %',
-                    data: graphData.cpu,
-                    borderColor: '#e94560',
-                    backgroundColor: 'rgba(233, 69, 96, 0.1)',
-                    tension: 0.4
-                },
-                {
-                    label: 'RAM %',
-                    data: graphData.ram,
-                    borderColor: '#00ff88',
-                    backgroundColor: 'rgba(0, 255, 136, 0.1)',
-                    tension: 0.4
-                },
-                {
-                    label: 'Disk %',
-                    data: graphData.disk,
-                    borderColor: '#ffd700',
-                    backgroundColor: 'rgba(255, 215, 0, 0.1)',
-                    tension: 0.4
-                },
-                {
-                    label: 'Temp °C',
-                    data: graphData.temp,
-                    borderColor: '#ff6b6b',
-                    backgroundColor: 'rgba(255, 107, 107, 0.1)',
-                    tension: 0.4
-                }
-            ]
-        },
-        options: {
-            responsive: true,
-            interaction: {
-                intersect: false,
-                mode: 'index'
-            },
-            plugins: {
-                legend: {
-                    labels: {
-                        color: '#e94560'
-                    }
-                }
-            },
-            scales: {
-                y: {
-                    grid: {
-                        color: 'rgba(233, 69, 96, 0.1)'
-                    },
-                    ticks: {
-                        color: '#e94560'
-                    }
-                },
-                x: {
-                    grid: {
-                        color: 'rgba(233, 69, 96, 0.1)'
-                    },
-                    ticks: {
-                        color: '#e94560'
-                    }
-                }
-            }
-        }
-    });
-</script>
+<p><a href="/api/metrics">View recent measurements (JSON)</a></p>
 {% endblock %}
