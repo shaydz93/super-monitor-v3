@@ -1,8 +1,19 @@
-use crate::models::{auth::{LoginRequest, PasswordChangeRequest}, config::SecurityConfig};
+use crate::models::{
+    auth::{LoginRequest, PasswordChangeRequest},
+    config::SecurityConfig,
+};
 use anyhow::{anyhow, ensure, Result};
-use argon2::{password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString}, Argon2};
+use argon2::{
+    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Argon2,
+};
 use rand::rngs::OsRng;
-use std::{collections::HashMap, fs, io::Write, time::{Duration, Instant}};
+use std::{
+    collections::HashMap,
+    fs,
+    io::Write,
+    time::{Duration, Instant},
+};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 const HASH_PATH: &str = "data/admin.phc";
@@ -19,15 +30,23 @@ pub struct AuthService {
     pub lifetime: Duration,
 }
 pub(crate) fn hash_password(password: &str) -> Result<String> {
-    ensure!((12..=128).contains(&password.len()) && password.trim().len() >= 12, "Use 12-128 password bytes");
+    ensure!(
+        (12..=128).contains(&password.len()) && password.trim().len() >= 12,
+        "Use 12-128 password bytes"
+    );
     let salt = SaltString::generate(&mut OsRng);
-    Argon2::default().hash_password(password.as_bytes(), &salt)
-        .map(|hash| hash.to_string()).map_err(|_| anyhow!("Password hashing failed"))
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|hash| hash.to_string())
+        .map_err(|_| anyhow!("Password hashing failed"))
 }
 fn verify(hash: &str, password: &str) -> bool {
-    password.len() <= 128 && PasswordHash::new(hash).is_ok_and(|phc| {
-        Argon2::default().verify_password(password.as_bytes(), &phc).is_ok()
-    })
+    password.len() <= 128
+        && PasswordHash::new(hash).is_ok_and(|phc| {
+            Argon2::default()
+                .verify_password(password.as_bytes(), &phc)
+                .is_ok()
+        })
 }
 fn store(hash: &str, initial: bool) -> Result<()> {
     let tmp = format!("data/{}.tmp", Uuid::new_v4());
@@ -60,12 +79,18 @@ impl AuthService {
         fs::create_dir_all("data")?;
         let hash = match fs::read_to_string(HASH_PATH) {
             Ok(hash) => {
-                ensure!(hash.starts_with("$argon2id$") && PasswordHash::new(&hash).is_ok(), "Invalid admin hash");
+                ensure!(
+                    hash.starts_with("$argon2id$") && PasswordHash::new(&hash).is_ok(),
+                    "Invalid admin hash"
+                );
                 hash
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let password = rpassword::prompt_password("New admin password (12-128 bytes): ")?;
-                ensure!(password == rpassword::prompt_password("Confirm password: ")?, "Passwords differ");
+                ensure!(
+                    password == rpassword::prompt_password("Confirm password: ")?,
+                    "Passwords differ"
+                );
                 let hash = hash_password(&password)?;
                 store(&hash, true)?;
                 hash
@@ -77,7 +102,10 @@ impl AuthService {
     pub(crate) fn new(hash: String, config: &SecurityConfig) -> Self {
         Self {
             state: Mutex::new(State {
-                hash, sessions: HashMap::new(), attempts: 0, window: Instant::now(),
+                hash,
+                sessions: HashMap::new(),
+                attempts: 0,
+                window: Instant::now(),
             }),
             attempts_limit: config.max_login_attempts.clamp(1, 10),
             lifetime: Duration::from_secs(config.session_timeout.clamp(1, 3600)),
@@ -98,7 +126,9 @@ impl AuthService {
         state.sessions.retain(|_, expiry| *expiry > Instant::now());
         ensure!(state.sessions.len() < MAX_SESSIONS, "Session limit");
         let token = Uuid::new_v4().to_string();
-        state.sessions.insert(token.clone(), Instant::now() + self.lifetime);
+        state
+            .sessions
+            .insert(token.clone(), Instant::now() + self.lifetime);
         Ok(token)
     }
     pub async fn verify_token(&self, token: &str) -> bool {
@@ -111,13 +141,20 @@ impl AuthService {
     }
     pub async fn change_password(&self, token: &str, req: PasswordChangeRequest) -> Result<()> {
         let mut state = self.state.lock().await;
-        ensure!(state.sessions.get(token).is_some_and(|t| *t > Instant::now()), "Expired session");
+        ensure!(
+            state
+                .sessions
+                .get(token)
+                .is_some_and(|t| *t > Instant::now()),
+            "Expired session"
+        );
         ensure!(req.new_password == req.confirm_password, "Passwords differ");
         let old = state.hash.clone();
         let hash = tokio::task::spawn_blocking(move || {
             ensure!(verify(&old, &req.current_password), "Invalid login");
             hash_password(&req.new_password)
-        }).await??;
+        })
+        .await??;
         store(&hash, false)?;
         state.hash = hash;
         state.sessions.clear();
@@ -130,10 +167,17 @@ mod tests {
     #[tokio::test]
     async fn logout_revokes_and_login_is_bounded() {
         let password = Uuid::new_v4().to_string();
-        let auth = AuthService::new(hash_password(&password).unwrap(), &SecurityConfig {
-            max_login_attempts: 1, ..Default::default()
-        });
-        let request = || LoginRequest { username: "admin".into(), password: password.clone() };
+        let auth = AuthService::new(
+            hash_password(&password).unwrap(),
+            &SecurityConfig {
+                max_login_attempts: 1,
+                ..Default::default()
+            },
+        );
+        let request = || LoginRequest {
+            username: "admin".into(),
+            password: password.clone(),
+        };
         let token = auth.login(request()).await.unwrap();
         assert!(auth.verify_token(&token).await);
         auth.logout(&token).await;

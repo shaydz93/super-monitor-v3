@@ -1,10 +1,18 @@
-use crate::models::{config::MonitoringConfig, metrics::{BaselineStats, SystemMetrics}};
+use crate::models::{
+    config::MonitoringConfig,
+    metrics::{BaselineStats, SystemMetrics},
+};
 use anyhow::Result;
 use std::collections::{HashMap, VecDeque};
 use std::io::SeekFrom;
 use std::time::Duration;
 use sysinfo::{Disks, Networks, System};
-use tokio::{fs, io::{AsyncReadExt, AsyncSeekExt}, net::TcpStream, time::{timeout, Instant}};
+use tokio::{
+    fs,
+    io::{AsyncReadExt, AsyncSeekExt},
+    net::TcpStream,
+    time::{timeout, Instant},
+};
 const MIN_SAMPLES: usize = 20;
 const MAX_HISTORY: usize = 600;
 pub struct MonitorService {
@@ -17,7 +25,9 @@ impl MonitorService {
     pub fn new(mut config: MonitoringConfig) -> Self {
         config.window_size = config.window_size.clamp(MIN_SAMPLES, MAX_HISTORY);
         config.monitored_hosts.truncate(16);
-        config.monitored_hosts.retain(|h| !h.is_empty() && h.len() <= 253);
+        config
+            .monitored_hosts
+            .retain(|h| !h.is_empty() && h.len() <= 253);
         Self {
             config,
             system: None,
@@ -35,7 +45,8 @@ impl MonitorService {
             metrics.cpu_percent = Some(system.global_cpu_info().cpu_usage() as f64);
         }
         if system.total_memory() > 0 {
-            metrics.ram_percent = Some(100.0 * system.used_memory() as f64 / system.total_memory() as f64);
+            metrics.ram_percent =
+                Some(100.0 * system.used_memory() as f64 / system.total_memory() as f64);
         }
         let disks = Disks::new_with_refreshed_list();
         let mut total = 0.0;
@@ -53,8 +64,13 @@ impl MonitorService {
         metrics.failed_logins = failed_logins().await;
         for host in &self.config.monitored_hosts {
             let start = Instant::now();
-            let result = timeout(Duration::from_secs(2), TcpStream::connect((host.as_str(), 80))).await;
-            let elapsed = matches!(result, Ok(Ok(_))).then(|| start.elapsed().as_secs_f64() * 1000.0);
+            let result = timeout(
+                Duration::from_secs(2),
+                TcpStream::connect((host.as_str(), 80)),
+            )
+            .await;
+            let elapsed =
+                matches!(result, Ok(Ok(_))).then(|| start.elapsed().as_secs_f64() * 1000.0);
             metrics.host_status.insert(host.clone(), elapsed);
         }
         self.record(metrics);
@@ -81,10 +97,15 @@ impl MonitorService {
                 continue;
             }
             let mean = values.iter().sum::<f64>() / values.len() as f64;
-            let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64;
-            self.baselines.insert(name, BaselineStats {
-                mean, std: variance.sqrt(),
-            });
+            let variance =
+                values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64;
+            self.baselines.insert(
+                name,
+                BaselineStats {
+                    mean,
+                    std: variance.sqrt(),
+                },
+            );
         }
     }
     pub fn detect_anomalies(&self) -> (Vec<String>, bool) {
@@ -95,7 +116,10 @@ impl MonitorService {
         for (name, value) in readings(latest) {
             if let (Some(value), Some(stats)) = (value, self.baselines.get(&name)) {
                 if (value - stats.mean).abs() > self.config.anomaly_threshold * stats.std {
-                    alerts.push(format!("Anomaly: {name} {value:.1} (mean {:.1})", stats.mean));
+                    alerts.push(format!(
+                        "Anomaly: {name} {value:.1} (mean {:.1})",
+                        stats.mean
+                    ));
                 }
             }
         }
@@ -105,7 +129,11 @@ impl MonitorService {
             }
         }
         if alerts.is_empty() {
-            let message = if self.baselines.is_empty() { "Learning..." } else { "No anomalies in evaluated metrics" };
+            let message = if self.baselines.is_empty() {
+                "Learning..."
+            } else {
+                "No anomalies in evaluated metrics"
+            };
             return (vec![message.into()], false);
         }
         (alerts, true)
@@ -116,7 +144,9 @@ impl MonitorService {
         };
         let mut lines = vec![latest.timestamp.to_rfc3339()];
         for (name, value) in readings(latest) {
-            let text = value.map(|v| format!("{v:.1}")).unwrap_or_else(|| "UNKNOWN".into());
+            let text = value
+                .map(|v| format!("{v:.1}"))
+                .unwrap_or_else(|| "UNKNOWN".into());
             lines.push(format!("{name}: {text}"));
         }
         lines
@@ -132,7 +162,10 @@ fn readings(m: &SystemMetrics) -> Vec<(String, Option<f64>)> {
         ("Disk %".into(), m.disk_percent),
         ("Thermal zone (C)".into(), m.temperature),
         ("Interfaces".into(), m.interfaces.map(|n| n as f64)),
-        ("Failed password lines".into(), m.failed_logins.map(f64::from)),
+        (
+            "Failed password lines".into(),
+            m.failed_logins.map(f64::from),
+        ),
     ];
     for (host, value) in &m.host_status {
         values.push((format!("TCP ms: {host}"), *value));
@@ -159,7 +192,9 @@ async fn failed_logins() -> Option<u32> {
         return None;
     }
     for path in ["/var/log/auth.log", "/var/log/secure"] {
-        let Ok(mut file) = fs::File::open(path).await else { continue };
+        let Ok(mut file) = fs::File::open(path).await else {
+            continue;
+        };
         let metadata = file.metadata().await.ok()?;
         if !metadata.is_file() {
             continue;
@@ -178,7 +213,11 @@ async fn failed_logins() -> Option<u32> {
     None
 }
 fn count_failures(text: &str) -> u32 {
-    text.lines().rev().take(500).filter(|line| line.contains("Failed password")).count() as u32
+    text.lines()
+        .rev()
+        .take(500)
+        .filter(|line| line.contains("Failed password"))
+        .count() as u32
 }
 #[cfg(test)]
 mod tests {
@@ -186,7 +225,8 @@ mod tests {
     #[test]
     fn bounded_history_and_missing_data() {
         let mut monitor = MonitorService::new(MonitoringConfig {
-            window_size: usize::MAX, ..Default::default()
+            window_size: usize::MAX,
+            ..Default::default()
         });
         for _ in 0..=MAX_HISTORY {
             monitor.record(SystemMetrics::new());
@@ -194,10 +234,16 @@ mod tests {
         assert_eq!(monitor.metrics_history.len(), MAX_HISTORY);
         monitor.learn_baseline();
         assert!(monitor.baselines.is_empty());
-        assert!(monitor.status_report().iter().any(|s| s.contains("UNKNOWN")));
+        assert!(monitor
+            .status_report()
+            .iter()
+            .any(|s| s.contains("UNKNOWN")));
         assert_eq!(count_failures("ok"), 0);
         assert_eq!(count_failures("Failed password\n"), 1);
-        assert_eq!(count_failures(&format!("Failed password\n{}", "ok\n".repeat(500))), 0);
+        assert_eq!(
+            count_failures(&format!("Failed password\n{}", "ok\n".repeat(500))),
+            0
+        );
     }
     #[test]
     fn flags_outlier_but_not_missing_temperature() {

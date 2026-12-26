@@ -13,7 +13,10 @@ use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 use tokio::{fs, io::AsyncReadExt, sync::RwLock};
-use tower_cookies::{cookie::{time::Duration, SameSite}, Cookie, CookieManagerLayer, Cookies};
+use tower_cookies::{
+    cookie::{time::Duration, SameSite},
+    Cookie, CookieManagerLayer, Cookies,
+};
 const HOST: &str = "127.0.0.1:5001";
 const MAX_DOWNLOAD: u64 = 8 * 1024 * 1024;
 #[derive(Template)]
@@ -46,7 +49,11 @@ struct AppState {
     tls: bool,
 }
 pub fn create_app(monitor: Arc<RwLock<MonitorService>>, auth: Arc<AuthService>) -> Router {
-    let state = AppState { monitor, auth, tls: std::env::var_os("MONITOR_TLS").is_some() };
+    let state = AppState {
+        monitor,
+        auth,
+        tls: std::env::var_os("MONITOR_TLS").is_some(),
+    };
     Router::new()
         .route("/logout", post(logout_handler))
         .route("/dashboard", get(dashboard_page))
@@ -55,7 +62,10 @@ pub fn create_app(monitor: Arc<RwLock<MonitorService>>, auth: Arc<AuthService>) 
         .route("/settings", get(settings_page).post(settings_handler))
         .route("/api/status", get(api_status))
         .route("/api/metrics", get(api_metrics))
-        .route_layer(middleware::from_fn_with_state(state.clone(), require_session))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_session,
+        ))
         .route("/", get(|| async { Redirect::to("/login") }))
         .route("/login", get(login_page).post(login_handler))
         .layer(DefaultBodyLimit::max(4096))
@@ -64,7 +74,11 @@ pub fn create_app(monitor: Arc<RwLock<MonitorService>>, auth: Arc<AuthService>) 
         .with_state(state)
 }
 async fn check_origin(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    let origin = if state.tls { "https://127.0.0.1:5001" } else { "http://127.0.0.1:5001" };
+    let origin = if state.tls {
+        "https://127.0.0.1:5001"
+    } else {
+        "http://127.0.0.1:5001"
+    };
     let headers = req.headers();
     if headers.get(header::HOST).and_then(|v| v.to_str().ok()) != Some(HOST)
         || (req.method() == Method::POST
@@ -81,7 +95,10 @@ async fn check_origin(State(state): State<AppState>, req: Request, next: Next) -
     response
 }
 async fn require_session(
-    State(state): State<AppState>, cookies: Cookies, req: Request, next: Next,
+    State(state): State<AppState>,
+    cookies: Cookies,
+    req: Request,
+    next: Next,
 ) -> Response {
     if let Some(cookie) = cookies.get("session") {
         if state.auth.verify_token(cookie.value()).await {
@@ -100,7 +117,9 @@ async fn login_page() -> Response {
     render(LoginTemplate)
 }
 async fn login_handler(
-    State(state): State<AppState>, cookies: Cookies, Form(req): Form<LoginRequest>,
+    State(state): State<AppState>,
+    cookies: Cookies,
+    Form(req): Form<LoginRequest>,
 ) -> Response {
     let Ok(token) = state.auth.login(req).await else {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -128,7 +147,11 @@ async fn logout_handler(State(state): State<AppState>, cookies: Cookies) -> Redi
 async fn dashboard_page(State(state): State<AppState>) -> Response {
     let monitor = state.monitor.read().await;
     let (anomalies, has_anomaly) = monitor.detect_anomalies();
-    render(DashboardTemplate { status: monitor.status_report(), anomalies, has_anomaly })
+    render(DashboardTemplate {
+        status: monitor.status_report(),
+        anomalies,
+        has_anomaly,
+    })
 }
 async fn log_metadata() -> Option<std::fs::Metadata> {
     let dir = fs::symlink_metadata("logs").await.ok()?;
@@ -138,9 +161,17 @@ async fn log_metadata() -> Option<std::fs::Metadata> {
 async fn downloads_page() -> Response {
     let mut files = Vec::new();
     if let Some(meta) = log_metadata().await {
-        let modified = meta.modified().ok().map(chrono::DateTime::<chrono::Utc>::from)
-            .map(|d| d.to_rfc3339()).unwrap_or_else(|| "UNKNOWN".into());
-        files.push(DownloadFileInfo { name: "app.log".into(), size: meta.len(), modified });
+        let modified = meta
+            .modified()
+            .ok()
+            .map(chrono::DateTime::<chrono::Utc>::from)
+            .map(|d| d.to_rfc3339())
+            .unwrap_or_else(|| "UNKNOWN".into());
+        files.push(DownloadFileInfo {
+            name: "app.log".into(),
+            size: meta.len(),
+            modified,
+        });
     }
     render(DownloadsTemplate { files })
 }
@@ -155,24 +186,41 @@ async fn download_file(Path(filename): Path<String>) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     };
     let mut content = Vec::new();
-    if file.take(MAX_DOWNLOAD + 1).read_to_end(&mut content).await.is_err()
+    if file
+        .take(MAX_DOWNLOAD + 1)
+        .read_to_end(&mut content)
+        .await
+        .is_err()
         || content.len() as u64 > MAX_DOWNLOAD
     {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
-    ([(header::CONTENT_TYPE, "application/octet-stream"),
-      (header::CONTENT_DISPOSITION, "attachment; filename=app.log")], content).into_response()
+    (
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CONTENT_DISPOSITION, "attachment; filename=app.log"),
+        ],
+        content,
+    )
+        .into_response()
 }
 async fn settings_page() -> Response {
     render(SettingsTemplate)
 }
 async fn settings_handler(
-    State(state): State<AppState>, cookies: Cookies, Form(req): Form<PasswordChangeRequest>,
+    State(state): State<AppState>,
+    cookies: Cookies,
+    Form(req): Form<PasswordChangeRequest>,
 ) -> Response {
     let Some(cookie) = cookies.get("session") else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    if state.auth.change_password(cookie.value(), req).await.is_err() {
+    if state
+        .auth
+        .change_password(cookie.value(), req)
+        .await
+        .is_err()
+    {
         return StatusCode::BAD_REQUEST.into_response();
     }
     clear_cookie(&cookies);
@@ -181,15 +229,28 @@ async fn settings_handler(
 async fn api_status(State(state): State<AppState>) -> impl IntoResponse {
     let monitor = state.monitor.read().await;
     let (anomalies, has_anomaly) = monitor.detect_anomalies();
-    Json(DashboardData { status: monitor.status_report(), anomalies, has_anomaly, graphs: json!({}) })
+    Json(DashboardData {
+        status: monitor.status_report(),
+        anomalies,
+        has_anomaly,
+        graphs: json!({}),
+    })
 }
 #[derive(Deserialize)]
 struct MetricsQuery {
     limit: Option<usize>,
 }
-async fn api_metrics(State(state): State<AppState>, Query(params): Query<MetricsQuery>) -> impl IntoResponse {
+async fn api_metrics(
+    State(state): State<AppState>,
+    Query(params): Query<MetricsQuery>,
+) -> impl IntoResponse {
     let monitor = state.monitor.read().await;
-    let metrics: Vec<_> = monitor.get_metrics_history().iter().rev().take(params.limit.unwrap_or(60)).collect();
+    let metrics: Vec<_> = monitor
+        .get_metrics_history()
+        .iter()
+        .rev()
+        .take(params.limit.unwrap_or(60))
+        .collect();
     Json(json!({ "metrics": metrics, "count": metrics.len() }))
 }
 #[cfg(test)]
@@ -198,28 +259,61 @@ mod tests {
     use axum::body::Body;
     use tower::ServiceExt;
     fn app(auth: Arc<AuthService>) -> Router {
-        create_app(Arc::new(RwLock::new(MonitorService::new(Default::default()))), auth)
+        create_app(
+            Arc::new(RwLock::new(MonitorService::new(Default::default()))),
+            auth,
+        )
     }
     #[test]
     fn dashboard_escapes_untrusted_labels() {
         let page = DashboardTemplate {
-            status: vec!["<script>".into()], anomalies: vec!["<script>".into()], has_anomaly: true,
-        }.render().unwrap();
+            status: vec!["<script>".into()],
+            anomalies: vec!["<script>".into()],
+            has_anomaly: true,
+        }
+        .render()
+        .unwrap();
         assert!(!page.contains("<script>"));
     }
     #[tokio::test]
     async fn anonymous_requests_are_denied() {
-        let router = app(Arc::new(AuthService::new(String::new(), &Default::default())));
-        for path in ["/api/status", "/api/metrics", "/download/app.log", "/downloads", "/dashboard", "/settings"] {
-            let request = axum::http::Request::builder().uri(path).header(header::HOST, HOST).body(Body::empty()).unwrap();
-            assert_eq!(router.clone().oneshot(request).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        let router = app(Arc::new(AuthService::new(
+            String::new(),
+            &Default::default(),
+        )));
+        for path in [
+            "/api/status",
+            "/api/metrics",
+            "/download/app.log",
+            "/downloads",
+            "/dashboard",
+            "/settings",
+        ] {
+            let request = axum::http::Request::builder()
+                .uri(path)
+                .header(header::HOST, HOST)
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(
+                router.clone().oneshot(request).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
         }
     }
     #[tokio::test]
     async fn traversal_and_cross_origin_post_are_denied() {
         let password = uuid::Uuid::new_v4().to_string();
-        let auth = Arc::new(AuthService::new(crate::services::auth::hash_password(&password).unwrap(), &Default::default()));
-        let token = auth.login(LoginRequest { username: "admin".into(), password }).await.unwrap();
+        let auth = Arc::new(AuthService::new(
+            crate::services::auth::hash_password(&password).unwrap(),
+            &Default::default(),
+        ));
+        let token = auth
+            .login(LoginRequest {
+                username: "admin".into(),
+                password,
+            })
+            .await
+            .unwrap();
         let router = app(auth);
         for (method, path, expected) in [
             ("GET", "/api/metrics", StatusCode::OK),
@@ -227,10 +321,18 @@ mod tests {
             ("GET", "/download/..%5Capp.log", StatusCode::FORBIDDEN),
             ("POST", "/settings", StatusCode::FORBIDDEN),
         ] {
-            let request = axum::http::Request::builder().method(method).uri(path).header(header::HOST, HOST)
+            let request = axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::HOST, HOST)
                 .header(header::COOKIE, format!("session={token}"))
-                .header(header::ORIGIN, "https://example.invalid").body(Body::empty()).unwrap();
-            assert_eq!(router.clone().oneshot(request).await.unwrap().status(), expected);
+                .header(header::ORIGIN, "https://example.invalid")
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(
+                router.clone().oneshot(request).await.unwrap().status(),
+                expected
+            );
         }
     }
 }

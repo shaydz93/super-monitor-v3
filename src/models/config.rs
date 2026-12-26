@@ -1,25 +1,13 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AppConfig {
     pub monitoring: MonitoringConfig,
     pub security: SecurityConfig,
     pub display: DisplayConfig,
     pub alerts: AlertConfig,
     pub logging: LoggingConfig,
-}
-
-impl Default for AppConfig {
-    fn default() -> Self {
-        Self {
-            monitoring: MonitoringConfig::default(),
-            security: SecurityConfig::default(),
-            display: DisplayConfig::default(),
-            alerts: AlertConfig::default(),
-            logging: LoggingConfig::default(),
-        }
-    }
 }
 
 impl AppConfig {

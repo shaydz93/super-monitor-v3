@@ -11,8 +11,8 @@ mod utils;
 
 use handlers::create_app;
 use models::config::AppConfig;
-use services::monitor::MonitorService;
 use services::auth::AuthService;
+use services::monitor::MonitorService;
 use utils::logging::init_logging;
 
 #[tokio::main]
